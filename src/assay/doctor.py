@@ -668,7 +668,7 @@ def _check_ci_001() -> DoctorCheckResult:
         severity=Severity.MEDIUM,
         message="No workflow found using assay verify step",
         evidence={"searched": str(workflow_dir)},
-        fix="# Add to your CI workflow:\n#   assay verify-pack ./proof_pack_*/ --require-claim-pass",
+        fix="# Add to your CI workflow:\n#   assay verify-pack ./proof_pack_*/ --lock assay.lock --require-claim-pass",
     )
 
 
@@ -1268,7 +1268,7 @@ def _determine_next_command(report: DoctorReport) -> Optional[str]:
         if report.profile == Profile.LOCAL:
             return "assay run -- python your_script.py  # produce your first Proof Pack"
         elif report.profile == Profile.CI:
-            return "assay verify-pack ./proof_pack_*/ --require-claim-pass"
+            return "assay verify-pack ./proof_pack_*/ --lock assay.lock --require-claim-pass"
         elif report.profile == Profile.LEDGER:
             return "# Submit to ledger: gh workflow run accept-submission.yml -R Haserjian/assay-ledger ..."
     return None

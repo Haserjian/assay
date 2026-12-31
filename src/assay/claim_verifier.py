@@ -101,6 +101,24 @@ class ClaimSpec:
             d["falsifier"] = self.falsifier.to_dict()
         return d
 
+    def contract_dict(self) -> Dict[str, Any]:
+        """The requirement alone, without any recorded execution outcome."""
+        d = self.to_dict()
+        if "falsifier" in d:
+            d["falsifier"].pop("executed", None)
+        return d
+
+
+def claim_set_hash(claims: List[ClaimSpec]) -> str:
+    """Fingerprint of what is required.
+
+    Running a falsifier changes the result, not the requirement, so its
+    outcome is excluded. Claims without an executed falsifier hash exactly as
+    they did before this function existed.
+    """
+    specs = [c.contract_dict() for c in claims]
+    return hashlib.sha256(jcs_canonicalize(specs)).hexdigest()
+
 
 @dataclass
 class ClaimResult:
@@ -474,6 +492,10 @@ def verify_claims(
     Critical claims determine the overall pass/fail; warnings are recorded
     but don't fail the set.
 
+    A critical claim whose falsifier ran and disproved it fails, whatever its
+    check returned. No claim passes on an empty receipt list: finding nothing
+    in an empty pack does not show that nothing happened.
+
     When require_falsifiers is True, critical claims without a named
     falsifier are tier-capped (they still pass/fail normally, but carry
     a cap annotation indicating the claim cannot reach strong proof status).
@@ -537,6 +559,13 @@ def verify_claims(
         else:
             result.falsifier_status = "not_required"
 
+        if result.falsifier_status == "executed_failed":
+            result.passed = False
+            result.actual = f"{result.actual}; falsifier disproved the claim"
+        if not receipts and result.passed:
+            result.passed = False
+            result.actual = f"{result.actual}; no receipts, so nothing was evaluated"
+
         results.append(result)
 
     n_passed = sum(1 for r in results if r.passed)
@@ -550,12 +579,14 @@ def verify_claims(
 
     # Overall pass: all critical claims pass (warnings don't count).
     # Tier caps do NOT cause failure -- they are informational constraints
-    # on how strongly the claim can be relied upon.
+    # on how strongly the claim can be relied upon. A disproved falsifier is
+    # not just a cap: it fails the claim above.
     critical_failures = [
         r for r in results
         if not r.passed and r.severity == "critical"
     ]
-    overall_passed = len(critical_failures) == 0
+    # Even a warning-only card needs evidence to report a passing set.
+    overall_passed = bool(receipts) and not critical_failures
 
     fingerprint = _compute_discrepancy_fingerprint(
         results, policy_hash=policy_hash, suite_hash=suite_hash,
@@ -579,6 +610,7 @@ __all__ = [
     "ClaimResult",
     "ClaimSetResult",
     "verify_claims",
+    "claim_set_hash",
     "CHECKS",
     "ALLOWED_SEVERITIES",
     "FALSIFIER_STATUSES",

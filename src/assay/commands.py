@@ -3289,7 +3289,27 @@ def verify_pack_cmd(
     require_claim_pass: bool = typer.Option(
         False,
         "--require-claim-pass",
-        help="Fail (exit 1) if claim_check is not PASS. For CI gating.",
+        help=(
+            "Fail (exit 1) unless claims pass when re-checked under rules you "
+            "approved. Needs --rules or --lock. For CI gating."
+        ),
+    ),
+    require_attested_pass: bool = typer.Option(
+        False,
+        "--require-attested-pass",
+        help=(
+            "Require the signer to report PASS (exit 1 otherwise). With approved "
+            "rules, both the signer and the independent review must pass."
+        ),
+    ),
+    rules: Optional[List[str]] = typer.Option(
+        None,
+        "--rules",
+        help=(
+            "Re-check claims against rules you approved: built-in run card name "
+            "or path to JSON (repeatable). With --lock, these are checked in "
+            "addition to the locked cards, never instead of them."
+        ),
     ),
     lock: Optional[str] = typer.Option(
         None,
@@ -3376,6 +3396,10 @@ def verify_pack_cmd(
 
     Trust root for signer identity is assay.lock:signer_policy.allowed_fingerprints,
     not the embedded public key in the manifest. Use --lock to enforce key pinning.
+
+    The pack carries the signer's claim verdict. Use --rules or --lock to
+    recompute it from the evidence. If the same rules give a different verdict,
+    verification fails (exit 1).
     """
     from pathlib import Path
 
@@ -3475,10 +3499,6 @@ def verify_pack_cmd(
     )
 
     att = manifest.get("attestation", {})
-    claim_check = att.get("claim_check", "N/A")
-
-    # Determine claim gate result
-    claim_gate_failed = require_claim_pass and claim_check != "PASS"
 
     # Lock enforcement (fail-closed)
     lock_failed = False
@@ -3536,6 +3556,84 @@ def verify_pack_cmd(
         if not lock_result.passed:
             lock_failed = True
             lock_errors = lock_result.errors
+
+    # Claim review: recompute the signed verdict when we have approved rules.
+    from assay.claim_review import (
+        RulesError,
+        resolve_rules,
+        review_claims,
+        rules_from_lock,
+    )
+
+    claim_check = att.get("claim_check", "N/A")
+    claim_review = None
+    locked_rules = None
+    unresolved_rules: Optional[str] = None
+    if lock:
+        try:
+            locked_rules = rules_from_lock(lockfile_data)
+        except RulesError as exc:
+            unresolved_rules = str(exc)
+    try:
+        extra_rules = resolve_rules(rules) if rules else None
+        if result.passed:
+            claim_review = review_claims(
+                manifest,
+                pack_path,
+                locked_rules,
+                extra_rules,
+                unresolved=unresolved_rules,
+                require_rules=require_claim_pass,
+                require_attested_pass=require_attested_pass,
+            )
+    except RulesError as exc:
+        if output_json:
+            _output_json(
+                {
+                    "command": "verify-pack",
+                    "status": "error",
+                    "error": "rules_invalid",
+                    "details": str(exc),
+                },
+                exit_code=3,
+            )
+        console.print(f"[red]Error:[/] {exc}")
+        raise typer.Exit(3)
+
+    claim_contradicted = False
+    claim_label = claim_check
+    if claim_review is not None:
+        claim_check = claim_review.effective
+        claim_contradicted = claim_review.contradicted
+        claim_label = claim_check
+        if claim_review.basis == "recomputed":
+            if require_attested_pass:
+                claim_label += (
+                    f" (signer {claim_review.attested}, re-checked {claim_review.recomputed})"
+                )
+            else:
+                claim_label += " (re-checked against your rules)"
+        elif claim_check == "N/A" and claim_review.attested != "N/A":
+            claim_label = f"NOT RE-CHECKED (signer reported {claim_review.attested})"
+        elif claim_review.attested != "N/A":
+            claim_label += " (signer-reported, not re-checked)"
+        result.warnings.extend(claim_review.reasons)
+        if claim_review.rules_match is False:
+            result.warnings.append(
+                "The signer declared a different claim set from your rules. "
+                "The claim verdict shown is for your rules."
+            )
+
+    # Determine claim gate result
+    claim_gate_flag = "--require-claim-pass"
+    if require_attested_pass and (not require_claim_pass or att.get("claim_check") != "PASS"):
+        claim_gate_flag = "--require-attested-pass"
+    claims_required = (
+        require_claim_pass or require_attested_pass or unresolved_rules is not None
+    )
+    claim_gate_failed = (
+        require_claim_pass or require_attested_pass
+    ) and claim_check != "PASS"
 
     # Coverage contract verification
     coverage_failed = False
@@ -3636,6 +3734,8 @@ def verify_pack_cmd(
         overall_status = "failed"
     elif lock_failed:
         overall_status = "lock_mismatch"
+    elif claim_contradicted:
+        overall_status = "claim_verdict_contradicted"
     elif claim_gate_failed:
         overall_status = "claim_gate_failed"
     elif expiry_failed:
@@ -3719,6 +3819,7 @@ def verify_pack_cmd(
             integrity_passed=result.passed,
             claim_check=claim_check,
             witness_sufficient=_ws_art,
+            claims_required=claims_required,
         )
 
         if html_out:
@@ -3824,6 +3925,7 @@ def verify_pack_cmd(
         claim_check=claim_check,
         trust_eval=trust_eval,
         verifier_config_sha256=_verifier_config_sha256,
+        claims_required=claims_required,
     )
     _report_schema_errors = validate_verify_report(verify_report)
     if _report_schema_errors:
@@ -3862,6 +3964,7 @@ def verify_pack_cmd(
             integrity_passed=result.passed,
             claim_check=claim_check,
             witness_sufficient=_ws,
+            claims_required=claims_required,
         )
         out = {
             "command": "verify-pack",
@@ -3870,12 +3973,24 @@ def verify_pack_cmd(
             "claim_check": claim_check,
             **verify_report,
         }
+        if claim_review is not None:
+            out["claim_review"] = claim_review.to_dict()
         if max_age_hours is not None:
             out["max_age_hours"] = max_age_hours
         if expiry_failed:
             out["expiry_status"] = expiry_kind  # "expired" | "malformed"
         if claim_gate_failed:
-            out["claim_gate"] = f"--require-claim-pass: claim_check is '{claim_check}'"
+            out["claim_gate"] = f"{claim_gate_flag}: claim_check is '{claim_check}'"
+            if (
+                require_claim_pass
+                and claim_review is not None
+                and claim_review.basis == "signer_reported"
+            ):
+                out["fixes"] = [
+                    f"assay verify-pack {pack_dir} --require-claim-pass --lock assay.lock",
+                    f"assay verify-pack {pack_dir} --require-claim-pass --rules CARD",
+                    f"assay verify-pack {pack_dir} --require-attested-pass",
+                ]
         if lock_failed:
             out["lock_errors"] = [str(e) for e in lock_errors]
         if coverage_result is not None:
@@ -3936,7 +4051,20 @@ def verify_pack_cmd(
         console.print()
         raise typer.Exit(2)
 
-    if (
+    if claim_contradicted and claim_review is not None:
+        console.print()
+        console.print(
+            Panel.fit(
+                f"[bold red]SIGNED VERDICT NOT SUPPORTED[/]\n\n"
+                f"Pack ID:    {att.get('pack_id')}\n"
+                f"Integrity:  PASS\n"
+                f"Signed:     {claim_review.attested}\n"
+                f"Re-checked: {claim_review.recomputed}\n"
+                f"Receipts:   {result.receipt_count}",
+                title="assay verify-pack",
+            )
+        )
+    elif (
         result.passed
         and not claim_gate_failed
         and not coverage_failed
@@ -3968,7 +4096,7 @@ def verify_pack_cmd(
                 f"[bold green]VERIFICATION PASSED[/]\n\n"
                 f"Pack ID:    {att.get('pack_id')}\n"
                 f"Integrity:  PASS\n"
-                f"Claims:     {claim_check}\n"
+                f"Claims:     {claim_label}\n"
                 f"Receipts:   {result.receipt_count}\n"
                 f"Head Hash:  {result.head_hash or 'N/A'}\n"
                 f"Errors:     0\n"
@@ -3987,7 +4115,7 @@ def verify_pack_cmd(
                 f"[bold yellow]PACK EXPIRED[/]\n\n"
                 f"Pack ID:      {att.get('pack_id')}\n"
                 f"Integrity:    PASS\n"
-                f"Claims:       {claim_check}\n"
+                f"Claims:       {claim_label}\n"
                 f"Valid Until:  {valid_until_str}\n"
                 f"Receipts:     {result.receipt_count}\n\n"
                 f"{expiry_message}",
@@ -4001,12 +4129,23 @@ def verify_pack_cmd(
                 f"[bold yellow]CLAIM GATE FAILED[/]\n\n"
                 f"Pack ID:    {att.get('pack_id')}\n"
                 f"Integrity:  PASS\n"
-                f"Claims:     {claim_check}\n"
+                f"Claims:     {claim_label}\n"
                 f"Receipts:   {result.receipt_count}\n\n"
-                f"--require-claim-pass was set but claim_check is '{claim_check}'",
+                f"{claim_gate_flag} was set but claim_check is '{claim_check}'",
                 title="assay verify-pack",
             )
         )
+        if (
+            require_claim_pass
+            and claim_review is not None
+            and claim_review.basis == "signer_reported"
+        ):
+            console.print(
+                "\n[bold]Fix:[/] --require-claim-pass needs rules you approved.\n"
+                "  Locked rules:        [bold]--lock assay.lock[/]\n"
+                "  Named rules:         [bold]--rules receipt_completeness[/]\n"
+                "  Trust the signer:    replace it with [bold]--require-attested-pass[/]"
+            )
     elif result.passed and coverage_failed and coverage_result is not None:
         pct = coverage_result["coverage_pct"]
         console.print()
@@ -4015,7 +4154,7 @@ def verify_pack_cmd(
                 f"[bold yellow]COVERAGE BELOW THRESHOLD[/]\n\n"
                 f"Pack ID:    {att.get('pack_id')}\n"
                 f"Integrity:  PASS\n"
-                f"Claims:     {claim_check}\n"
+                f"Claims:     {claim_label}\n"
                 f"Coverage:   {pct:.0%} ({coverage_result['covered_count']}/{coverage_result['total_count']})\n"
                 f"Threshold:  {min_coverage:.0%}\n"
                 f"Uncovered:  {len(coverage_result.get('uncovered_ids', []))} site(s)",
@@ -4086,6 +4225,7 @@ def verify_pack_cmd(
 
     if (
         result.passed
+        and not claim_contradicted
         and not claim_gate_failed
         and not coverage_failed
         and not expiry_failed
@@ -4097,7 +4237,7 @@ def verify_pack_cmd(
 
     if not result.passed:
         raise typer.Exit(2)
-    if claim_gate_failed:
+    if claim_contradicted or claim_gate_failed:
         raise typer.Exit(1)
     if expiry_failed:
         raise typer.Exit(1)
@@ -4373,7 +4513,7 @@ def accept_cmd(
 
     Exit codes follow the standard Assay contract:
       0 = integrity PASS, claims PASS (or N/A)
-      1 = integrity PASS, claims FAIL
+      1 = integrity PASS, claims FAIL or locked rules could not be evaluated
       2 = integrity FAIL or critical error
     """
     from pathlib import Path
@@ -4429,8 +4569,15 @@ def accept_cmd(
     )
 
     att = manifest.get("attestation", {})
+    from assay.claim_review import RulesError, review_claims, rules_from_lock
+
     claim_check = att.get("claim_check", "N/A")
     integrity_passed = result.passed
+    claims_basis = None
+    if integrity_passed:
+        claim_review = review_claims(manifest, pack_path)
+        claim_check = claim_review.effective
+        claims_basis = claim_review.basis
     claims_verdict = claim_check
 
     # Determine exit code
@@ -4466,6 +4613,22 @@ def accept_cmd(
             lock_errors = [str(err) for err in lock_result.errors]
             integrity_passed = False
             exit_code = 2
+        elif integrity_passed:
+            # The lock names the recipient's approved rules: recompute. Rules
+            # that cannot be evaluated block acceptance.
+            locked_rules, unresolved = None, None
+            try:
+                locked_rules = rules_from_lock(lock_data)
+            except RulesError as exc:
+                unresolved = str(exc)
+            claim_review = review_claims(
+                manifest, pack_path, locked_rules, unresolved=unresolved
+            )
+            claims_verdict = claim_review.effective
+            claims_basis = claim_review.basis
+            exit_code = 1 if claims_verdict == "FAIL" or unresolved else 0
+            if unresolved:
+                lock_errors = [f"approved rules could not be evaluated: {unresolved}"]
 
     # Generate receipt
     receipt_path = Path(output) if output else (pack_path / "ACCEPTANCE_RECEIPT.json")
@@ -4473,6 +4636,7 @@ def accept_cmd(
         manifest,
         integrity_passed=integrity_passed,
         claims_verdict=claims_verdict,
+        claims_basis=claims_basis,
         exit_code=exit_code,
         keystore=ks,
         output_path=receipt_path,
@@ -4484,7 +4648,13 @@ def accept_cmd(
                 "command": "accept",
                 "status": "accepted"
                 if exit_code == 0
-                else ("claims_failed" if exit_code == 1 else "rejected"),
+                else (
+                    "rejected"
+                    if exit_code == 2
+                    else "claims_failed"
+                    if claims_verdict == "FAIL"
+                    else "insufficient_evidence"
+                ),
                 "exit_code": exit_code,
                 "receipt_path": str(receipt_path),
                 "pack_id": receipt["pack_id"],
@@ -4499,9 +4669,8 @@ def accept_cmd(
     if exit_code == 0:
         console.print(f"[bold green]Accepted[/] — {receipt_path}")
     elif exit_code == 1:
-        console.print(
-            f"[bold yellow]Claims failed[/] — receipt written to {receipt_path}"
-        )
+        label = "Claims failed" if claims_verdict == "FAIL" else "Insufficient evidence"
+        console.print(f"[bold yellow]{label}[/] — receipt written to {receipt_path}")
     else:
         console.print(f"[bold red]Rejected[/] — receipt written to {receipt_path}")
 
@@ -5254,7 +5423,7 @@ def demo_pack_cmd(
             "  Verify a pack:                 [bold]assay verify-pack <dir>[/]"
         )
         console.print(
-            "  CI gate:                       [bold]assay verify-pack <dir> --require-claim-pass[/]"
+            "  CI gate:                       [bold]assay verify-pack <dir> --lock assay.lock --require-claim-pass[/]"
         )
 
 
@@ -9602,6 +9771,19 @@ def ci_init_cmd(
         card_args.extend(["-c", card])
     card_flags = " ".join(card_args) if card_args else ""
 
+    # The action has no input for rules, so the claim gate is its own step. The
+    # rules are named here, in the reviewed workflow, not taken from the pack.
+    rule_flags = card_flags.replace("-c ", "--rules ")
+    recheck_step = ""
+    if rule_flags:
+        recheck_step = f"""
+      - name: Re-check claims
+        run: |
+          for pack in proof_pack_*/; do
+            assay verify-pack "$pack" --require-claim-pass {rule_flags}
+          done
+"""
+
     workflow_path = Path(output)
     if workflow_path.exists() and not force:
         if output_json:
@@ -9688,11 +9870,13 @@ jobs:
         run: |
           assay run {card_flags} -- {run_command}{placeholder_comment}
 
+{recheck_step}
       - name: Verify Proof Pack
         uses: Haserjian/assay-verify-action@v1
         with:
           pack-path: "proof_pack_*/"
-          require-claim-pass: true
+          assay-version: "{__version__}"
+          require-claim-pass: {str(not rule_flags).lower()}
           comment-on-pr: true
           upload-artifact: true
 
@@ -10117,6 +10301,7 @@ jobs:
           pack-path: "proof_pack_*/"
           require-pack: true
           require-claim-pass: true
+          lock-file: assay.lock  # rules to re-check claims with: assay lock init
           comment-on-pr: true
           trust-target: ci_gate
           trust-policy-dir: trust/{enforce_line}

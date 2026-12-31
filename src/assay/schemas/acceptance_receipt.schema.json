@@ -57,6 +57,11 @@
           "enum": ["PASS", "FAIL", "N/A"],
           "description": "Semantic claim check result."
         },
+        "claims_basis": {
+          "type": "string",
+          "enum": ["recomputed", "unresolved", "signer_reported"],
+          "description": "Where the claim result came from: recomputed under approved rules, approved rules that could not be evaluated, or the signer's own verdict. Absent on receipts issued before this field existed."
+        },
         "exit_code": {
           "type": "integer",
           "enum": [0, 1, 2],

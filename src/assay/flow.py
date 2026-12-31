@@ -411,7 +411,7 @@ def build_flow_audit(pack_dir: str = "./proof_pack_*/") -> FlowDefinition:
             FlowStep(
                 number=1,
                 title="Verify proof pack integrity",
-                command=f"assay verify-pack {pack_dir} --require-claim-pass",
+                command=f"assay verify-pack {pack_dir} --lock assay.lock --require-claim-pass",
                 note="Full verification with claim gate.",
             ),
             FlowStep(

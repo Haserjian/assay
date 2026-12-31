@@ -167,6 +167,8 @@ def test_build_smoke_pack_and_verify_under_ci_gate(
             str(pack_dir),
             "--json",
             "--require-claim-pass",
+            "--rules",
+            str(Path(__file__).parents[2] / "scripts" / "ci" / "ci_smoke_rules.json"),
             "--require-ci-binding",
             "--expected-commit-sha",
             FAKE_SHA,

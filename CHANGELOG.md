@@ -6,6 +6,45 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+See the [claim gate migration guide](docs/claim-review-migration.md).
+
+- `assay verify-pack --require-claim-pass` now needs rules you approved, via
+  `--rules` or `--lock`, and passes only if the evidence satisfies them. Without
+  rules it exits 1. To keep relying on the signer's own verdict, use the new
+  `--require-attested-pass`.
+- A critical claim fails when its falsifier ran and disproved it, including when
+  the disproof is recorded in a pack signed earlier.
+- No claim passes on a pack with zero receipts. This affects
+  `assay run --allow-empty` used with run cards.
+- `overall_verdict` can now be `INSUFFICIENT_EVIDENCE`: claims were required but
+  could not be evaluated. Consumers that list the known values need updating.
+- `assay accept --lock` re-checks the locked rules and exits 1 if they fail or
+  cannot be evaluated.
+
+### Added
+
+- `--rules` on `verify-pack` (repeatable). With `--lock`, supplied rules are
+  checked in addition to the locked ones, never instead of them.
+- `claim_review` in `verify-pack --json`: the signed verdict, the re-checked
+  verdict, and where the result came from.
+- `claims_basis` in acceptance receipts.
+- Conformance cases for misleading passes, with controls.
+
+### Changed
+
+- Same rules with a different verdict from the signer's always exits 1.
+- The claim set hash no longer includes a falsifier's outcome. Hashes are
+  unchanged for claims without an executed falsifier.
+- `receipt_completeness` now describes what it checks.
+- `assay ci init` re-checks claims in its own step. `assay trust bootstrap`
+  workflows expect an `assay.lock`.
+
+### Fixed
+
+- Run cards loaded from JSON keep their falsifiers.
+
 ## [1.23.0] - 2026-05-08
 
 ### Added

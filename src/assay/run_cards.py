@@ -15,15 +15,12 @@ Design:
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
-from assay.claim_verifier import ClaimSpec
-
-from assay._receipts.jcs import canonicalize as jcs_canonicalize
+from assay.claim_verifier import ClaimSpec, FalsifierSpec, claim_set_hash
 
 
 # ---------------------------------------------------------------------------
@@ -43,9 +40,7 @@ class RunCard:
 
     def claim_set_hash(self) -> str:
         """Deterministic hash of the claim set for attestation binding."""
-        specs = [c.to_dict() for c in self.claims]
-        canonical = jcs_canonicalize(specs)
-        return hashlib.sha256(canonical).hexdigest()
+        return claim_set_hash(self.claims)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -79,7 +74,10 @@ CARD_GUARDIAN_ENFORCEMENT = RunCard(
 CARD_RECEIPT_COMPLETENESS = RunCard(
     card_id="receipt_completeness",
     name="Receipt Completeness",
-    description="Every significant action produces a receipt.",
+    description=(
+        "At least one receipt exists and at least one records a model call. "
+        "Does not check that every expected action produced a receipt."
+    ),
     claims=[
         ClaimSpec(
             claim_id="min_receipt_count",
@@ -187,6 +185,20 @@ def get_all_builtin_cards() -> List[RunCard]:
     return list(BUILTIN_CARDS.values())
 
 
+def _load_falsifier(data: Optional[Dict[str, Any]]) -> Optional[FalsifierSpec]:
+    if data is None:
+        return None
+    executed = data.get("executed")
+    if executed is not None and not isinstance(executed, bool):
+        raise ValueError(f"falsifier.executed must be true, false or absent, got {executed!r}")
+    return FalsifierSpec(
+        description=data["description"],
+        test_command=data.get("test_command"),
+        evaluation_surface=data.get("evaluation_surface", ""),
+        executed=executed,
+    )
+
+
 def load_run_card(path: Path) -> RunCard:
     """Load a RunCard from a JSON file.
 
@@ -211,6 +223,7 @@ def load_run_card(path: Path) -> RunCard:
             check=c["check"],
             params=c.get("params", {}),
             severity=c.get("severity", "critical"),
+            falsifier=_load_falsifier(c.get("falsifier")),
         )
         for c in data.get("claims", [])
     ]

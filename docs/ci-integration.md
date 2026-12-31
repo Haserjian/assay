@@ -40,10 +40,14 @@ An honest failure (integrity PASS, claims FAIL) blocks the merge --
 which is the system working correctly.
 
 ```yaml
-- run: assay verify-pack ./proof_pack_*/ --require-claim-pass
+- run: assay verify-pack ./proof_pack_*/ --require-claim-pass --rules receipt_completeness
 ```
 
 ### Stage 3: Lock verification semantics
+
+`--require-claim-pass` re-checks the evidence against rules you approved, so it
+needs `--rules` or `--lock`. Without either it fails. To gate on the signer's own
+verdict instead, use `--require-attested-pass`.
 
 Pin your claim set with a lockfile so verification criteria cannot
 silently weaken between runs.
@@ -100,6 +104,7 @@ Example verify step:
 - run: |
     assay verify-pack ci_org_smoke_pack \
       --require-claim-pass \
+      --rules scripts/ci/ci_smoke_rules.json \
       --require-ci-binding \
       --expected-commit-sha "$GITHUB_SHA" \
       --trust-target ci_gate \

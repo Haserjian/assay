@@ -173,7 +173,7 @@ def main():
     print("  assay proof-pack <trace_id>")
     print("  assay proof-pack <trace_id> -c guardian_enforcement -c no_breakglass")
     print("  assay verify-pack ./proof_pack_<trace_id>/")
-    print("  assay verify-pack ./proof_pack_<trace_id>/ --require-claim-pass")
+    print("  assay verify-pack ./proof_pack_<trace_id>/ --lock assay.lock --require-claim-pass")
 
 
 if __name__ == "__main__":

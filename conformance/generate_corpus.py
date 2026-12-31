@@ -2,7 +2,7 @@
 """
 Generate the Assay Conformance Corpus.
 
-Creates 10 canonical Proof Packs with known verification outcomes:
+Creates canonical Proof Packs with known verification outcomes. The first ten:
   - 3 good packs (exit 0)
   - 1 deny pack: guardian deny verdict (exit 0 -- deny is valid)
   - 1 MCP deny pack: policy-denied tool call (exit 0 -- receipt valid)
@@ -10,6 +10,10 @@ Creates 10 canonical Proof Packs with known verification outcomes:
   - 1 claim-fail pack (exit 1)
   - 1 stale pack: expired validity (exit 1 -- honest freshness failure)
   - 2 tampered packs (exit 2)
+
+The rest are integrity-valid packs where a green verdict would mislead, each
+kept because Assay once got it wrong (or, for omitted_01, still cannot see it),
+plus controls that must keep passing. See _add_verdict_cases.
 
 Run from the repo root:
     cd ~/assay
@@ -27,12 +31,15 @@ from pathlib import Path
 
 from nacl.signing import SigningKey
 
-from assay.claim_verifier import ClaimSpec
+from assay import proof_pack as proof_pack_module
+from assay.claim_verifier import ClaimSpec, FalsifierSpec, verify_claims
 from assay.keystore import AssayKeyStore
+from assay.lockfile import write_lockfile
 from assay.proof_pack import ProofPack
 from assay.run_cards import collect_claims_from_cards, get_builtin_card
 
 CORPUS_DIR = Path(__file__).parent / "corpus_v1" / "packs"
+RULES_DIR = Path(__file__).parent / "corpus_v1" / "rules"
 CORPUS_SIGNER = "corpus-signer"
 
 # Fixed seed for deterministic receipt IDs (SHA-256 of "assay-corpus-v1")
@@ -136,6 +143,109 @@ def _build_pack(
         keystore=ks,
         deterministic_ts=deterministic_ts or _CORPUS_TS,
     )
+
+
+def _write_rules(name: str, claims: list[ClaimSpec]) -> str:
+    """Write a run card file. Returns its path relative to corpus_v1."""
+    RULES_DIR.mkdir(parents=True, exist_ok=True)
+    card = {"card_id": name, "name": name, "claims": [c.to_dict() for c in claims]}
+    (RULES_DIR / f"{name}.json").write_text(json.dumps(card, indent=2) + "\n")
+    return f"rules/{name}.json"
+
+
+def _sign_as_pass(build) -> None:
+    """Run build() with a signer that records PASS whatever the evidence says."""
+
+    def flipped(*args, **kwargs):
+        result = verify_claims(*args, **kwargs)
+        result.passed, result.n_passed, result.n_failed = True, result.n_claims, 0
+        for r in result.results:
+            r.passed = True
+        return result
+
+    proof_pack_module.verify_claims = flipped
+    try:
+        build()
+    finally:
+        proof_pack_module.verify_claims = verify_claims
+
+
+def _add_verdict_cases(add, ks: AssayKeyStore) -> None:
+    """Packs that are intact, where the question is what the verdict means."""
+    guardian = get_builtin_card("guardian_enforcement").claims
+    completeness = get_builtin_card("receipt_completeness").claims
+    lock = "rules/guardian.lock"
+    RULES_DIR.mkdir(parents=True, exist_ok=True)
+    write_lockfile(
+        ["guardian_enforcement"], output_path=RULES_DIR.parent / lock
+    )
+
+    def model_only(name: str) -> list[dict]:
+        return [_make_receipt(0, pack_name=name)]
+
+    # The signer says PASS, the evidence in the pack says otherwise.
+    _sign_as_pass(
+        lambda: _build_pack("falsepass_01", model_only("falsepass_01"), guardian, ks)
+    )
+    add("falsepass_01", "Signed PASS contradicted by the pack's own evidence", 1,
+        "HONEST_FAIL", run_cards=["guardian_enforcement"])
+    _sign_as_pass(
+        lambda: _build_pack("falsepass_02", model_only("falsepass_02"), guardian, ks)
+    )
+    add("falsepass_02", "Same, caught by a lockfile", 1, "HONEST_FAIL", lock=lock)
+
+    # Nothing was observed, so nothing was shown.
+    no_breakglass = get_builtin_card("no_breakglass").claims
+    _sign_as_pass(lambda: _build_pack("empty_01", [], no_breakglass, ks))
+    add("empty_01", "Signed PASS over zero receipts", 1, "HONEST_FAIL",
+        run_cards=["no_breakglass"])
+
+    # Claims required, but no approved rules to check them with.
+    _build_pack("norules_01", model_only("norules_01"), completeness, ks)
+    add("norules_01", "Claim gate without approved rules", 1, "INSUFFICIENT_EVIDENCE")
+    _build_pack("unevaluated_01", model_only("unevaluated_01"), None, ks)
+    add("unevaluated_01", "Claim gate on a pack that evaluated no claims", 1,
+        "INSUFFICIENT_EVIDENCE")
+
+    # A recorded disproof survives loading the clean requirement.
+    def falsifiable(executed: bool | None) -> list[ClaimSpec]:
+        return [ClaimSpec("has_call", "A model call happened", "receipt_type_present",
+                          {"receipt_type": "model_call"},
+                          falsifier=FalsifierSpec("Replay it", executed=executed))]
+
+    clean = _write_rules("falsifiable", falsifiable(None))
+    _build_pack("disproved_01", model_only("disproved_01"), falsifiable(False), ks)
+    add("disproved_01", "Falsifier disproved the claim", 1, "HONEST_FAIL",
+        rules_files=[clean])
+    _build_pack("survived_01", model_only("survived_01"), falsifiable(True), ks)
+    add("survived_01", "Control: falsifier ran and the claim survived", 0, "PASS",
+        rules_files=[clean])
+
+    # Extra rules can add to locked ones, never replace them.
+    lenient = _write_rules(
+        "lenient", [ClaimSpec("any", "Any receipt", "receipt_count_ge", {"min_count": 1})]
+    )
+    _build_pack("substituted_01", model_only("substituted_01"), guardian, ks)
+    add("substituted_01", "Locked rule fails, a supplied rule passes", 1, "HONEST_FAIL",
+        lock=lock, rules_files=[lenient])
+    entries = [_make_receipt(0, pack_name="locked_01"), _make_guardian(1, pack_name="locked_01")]
+    _build_pack("locked_01", entries, guardian, ks)
+    add("locked_01", "Control: locked and supplied rules both pass", 0, "PASS",
+        lock=lock, rules_files=[lenient])
+
+    # Three calls were expected and one was recorded. tampered_02 deletes a
+    # receipt after signing, which hashes catch. Omitting it before signing is
+    # invisible unless the rules say what to expect.
+    three = _write_rules(
+        "three_calls",
+        [ClaimSpec("three", "All three calls recorded", "receipt_count_ge", {"min_count": 3})],
+    )
+    _build_pack("omitted_01", model_only("omitted_01"), completeness, ks)
+    add("omitted_01", "KNOWN LIMIT: receipts omitted before signing pass receipt_completeness",
+        0, "PASS", run_cards=["receipt_completeness"])
+    _build_pack("omitted_02", model_only("omitted_02"), completeness, ks)
+    add("omitted_02", "Same evidence, rules that state what was expected", 1, "HONEST_FAIL",
+        rules_files=[three])
 
 
 def generate() -> dict:
@@ -426,6 +536,20 @@ def generate() -> dict:
         "run_cards": ["receipt_completeness", "guardian_enforcement"],
         "require_claim_pass": True,
     })
+
+    def add(name, description, expect_exit, expect_verdict, **extra):
+        outcomes["entries"].append({
+            "name": name,
+            "description": description,
+            "expect_exit": expect_exit,
+            "expect_overall_verdict": expect_verdict,
+            "run_cards": [],
+            "require_claim_pass": True,
+            **extra,
+        })
+
+    print("Generating verdict cases...")
+    _add_verdict_cases(add, ks)
 
     # Write expected_outcomes.json
     outcomes_path = Path(__file__).parent / "corpus_v1" / "expected_outcomes.json"

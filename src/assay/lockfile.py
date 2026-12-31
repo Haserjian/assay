@@ -28,6 +28,7 @@ from packaging.version import Version
 from assay._receipts.jcs import canonicalize as jcs_canonicalize
 
 from assay import __version__ as _assay_version
+from assay.claim_verifier import claim_set_hash
 from assay.run_cards import RunCard, collect_claims_from_cards, get_builtin_card
 
 LOCK_VERSION = "1.0"
@@ -106,8 +107,7 @@ def write_lockfile(
 
     # 2. Flattened claim set hash (matches ProofPack.claim_set_hash exactly)
     all_claims = collect_claims_from_cards(cards)
-    flat_specs = [c.to_dict() for c in all_claims]
-    flat_hash = hashlib.sha256(jcs_canonicalize(flat_specs)).hexdigest()
+    flat_hash = claim_set_hash(all_claims)
 
     # Compute major.minor for version ceiling (e.g. 1.15.1 -> 1.999.0)
     # This prevents a future major version from silently accepting this lock.
@@ -429,8 +429,7 @@ def check_lockfile(path: Path) -> List[str]:
     # Recompute and verify claim_set_hash (flattened)
     if resolved_cards and "claim_set_hash" in data:
         all_claims = collect_claims_from_cards(resolved_cards)
-        flat_specs = [c.to_dict() for c in all_claims]
-        recomputed_flat = hashlib.sha256(jcs_canonicalize(flat_specs)).hexdigest()
+        recomputed_flat = claim_set_hash(all_claims)
         if data["claim_set_hash"] != recomputed_flat:
             issues.append(
                 f"claim_set_hash drift: "

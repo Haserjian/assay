@@ -43,6 +43,7 @@ def generate_acceptance_receipt(
     *,
     integrity_passed: bool,
     claims_verdict: str = "N/A",
+    claims_basis: Optional[str] = None,
     exit_code: int = 0,
     keystore: Optional[AssayKeyStore] = None,
     signer_id: Optional[str] = None,
@@ -54,6 +55,7 @@ def generate_acceptance_receipt(
         manifest: The signed pack_manifest.json dict.
         integrity_passed: Whether pack integrity verification passed.
         claims_verdict: "PASS", "FAIL", or "N/A".
+        claims_basis: "recomputed", "unresolved", or "signer_reported".
         exit_code: Assay exit code (0, 1, or 2).
         keystore: Key store for signing. Defaults to ~/.assay/keys/.
         signer_id: Signer to use. Defaults to active signer.
@@ -89,6 +91,9 @@ def generate_acceptance_receipt(
             "signature": "",  # placeholder, replaced after signing
         },
     }
+
+    if claims_basis is not None:
+        receipt["verification"]["claims_basis"] = claims_basis
 
     # Sign: JCS-canonicalize the receipt with empty signature, then sign
     signable = copy.deepcopy(receipt)

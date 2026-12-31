@@ -1,0 +1,35 @@
+name: Claim review regression checks
+
+on:
+  pull_request:
+    paths:
+      - 'src/assay/**'
+      - 'conformance/**'
+      - 'tests/assay/test_claim_review.py'
+      - 'tests/assay/test_exit_code_contract.py'
+      - 'scripts/ci/ci_smoke_rules.json'
+      - '.github/workflows/claim-review.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  claim-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - name: Exercise CLI and acceptance decisions
+        run: >-
+          python -m pytest -q tests/assay/test_claim_review.py
+          tests/assay/test_exit_code_contract.py tests/assay/test_ci_org_bootstrap.py
+          tests/assay/test_onboard_ci.py
+      - name: Check conformance with the installed CLI
+        run: |
+          python conformance/generate_corpus.py
+          python conformance/run_corpus.py
