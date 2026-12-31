@@ -3,7 +3,9 @@
 Assay Conformance Corpus Verifier.
 
 Runs `assay verify-pack` against each corpus entry and asserts the exit code
-matches expected_outcomes.json. This is the ABI test for the Assay verifier.
+matches expected_outcomes.json. Entries that name an overall verdict must also
+report it, so exit code and JSON cannot disagree. This is the ABI test for the
+Assay verifier.
 
 Usage:
     cd ~/assay
@@ -60,9 +62,18 @@ def run_corpus() -> int:
             failed += 1
             continue
 
+        expect_verdict = entry.get("expect_overall_verdict")
         cmd = [sys.executable, "-m", "assay.cli", "verify-pack", str(pack_dir)]
         if require_claim:
             cmd.append("--require-claim-pass")
+            rules = list(entry.get("run_cards", []))
+            rules += [str(CORPUS_DIR / f) for f in entry.get("rules_files", [])]
+            for rule in rules:
+                cmd.extend(["--rules", rule])
+        if entry.get("lock"):
+            cmd.extend(["--lock", str(CORPUS_DIR / entry["lock"])])
+        if expect_verdict:
+            cmd.append("--json")
 
         # Entry-specific extra CLI args (e.g. --max-age-hours for stale packs)
         extra_args = entry.get("extra_verify_args", [])
@@ -71,12 +82,20 @@ def run_corpus() -> int:
         result = subprocess.run(cmd, capture_output=True, text=True)
         actual_exit = result.returncode
 
-        if actual_exit == expect_exit:
+        actual_verdict = None
+        if expect_verdict:
+            try:
+                actual_verdict = json.loads(result.stdout).get("overall_verdict")
+            except json.JSONDecodeError:
+                actual_verdict = "unreadable"
+
+        if actual_exit == expect_exit and actual_verdict == expect_verdict:
             print(f"  PASS  {name:20s}  exit={actual_exit} (expected {expect_exit})")
             passed += 1
         else:
             msg = (
                 f"  FAIL  {name:20s}  exit={actual_exit} (expected {expect_exit})"
+                + (f" verdict={actual_verdict} (expected {expect_verdict})" if expect_verdict else "")
             )
             print(msg)
             errors.append(msg)

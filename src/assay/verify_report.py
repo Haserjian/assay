@@ -106,9 +106,10 @@ def _required_channels(
     claim_verdict: str,
     replay_verdict: str,
     trust_verdict: str,
+    claims_required: bool = False,
 ) -> tuple[str, ...]:
     channels = ["integrity"]
-    if claim_verdict != "NOT_EVALUATED":
+    if claims_required or claim_verdict != "NOT_EVALUATED":
         channels.append("claim")
     if replay_verdict != "NOT_RUN":
         channels.append("replay")
@@ -225,6 +226,7 @@ def _overall_verdict(
     claim_verdict: str,
     replay_verdict: str,
     trust_verdict: str,
+    claims_required: bool = False,
 ) -> tuple[str, Optional[str], str]:
     if integrity_verdict == "TAMPERED":
         return "TAMPERED", "integrity", "integrity_verdict=TAMPERED"
@@ -234,6 +236,8 @@ def _overall_verdict(
         return "REPLAY_DIVERGED", "replay", "replay_verdict=DIVERGE"
     if claim_verdict == "HONEST_FAIL":
         return "HONEST_FAIL", "claim", "claim_verdict=HONEST_FAIL"
+    if claims_required and claim_verdict == "NOT_EVALUATED":
+        return "INSUFFICIENT_EVIDENCE", "claim", "required claim channel not evaluated"
     return "PASS", None, "all_required_channels_passed"
 
 
@@ -285,6 +289,7 @@ def build_verify_report(
     replay_verdict: str = "NOT_RUN",
     trust_eval: Optional[Any] = None,
     verifier_config_sha256: Optional[str] = None,
+    claims_required: bool = False,
 ) -> Dict[str, Any]:
     """Build the public verify_report.json judgment envelope.
 
@@ -326,6 +331,7 @@ def build_verify_report(
         claim_verdict=claim_verdict,
         replay_verdict=replay_verdict,
         trust_verdict=trust_verdict,
+        claims_required=claims_required,
     )
     optional_channels = _optional_channels(required_channels)
     unevaluated_channels = _unevaluated_channels(
@@ -339,6 +345,7 @@ def build_verify_report(
         claim_verdict=claim_verdict,
         replay_verdict=replay_verdict,
         trust_verdict=trust_verdict,
+        claims_required=claims_required,
     )
     if overall == "PASS":
         overall_reason = _pass_reason(unevaluated_channels=unevaluated_channels)

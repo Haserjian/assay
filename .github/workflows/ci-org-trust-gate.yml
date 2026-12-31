@@ -97,6 +97,7 @@ jobs:
           assay verify-pack ci_org_smoke_pack \
             --json \
             --require-claim-pass \
+            --rules scripts/ci/ci_smoke_rules.json \
             --require-ci-binding \
             --expected-commit-sha "$GITHUB_SHA" \
             --trust-target ci_gate \
@@ -123,6 +124,7 @@ jobs:
           assay verify-pack ci_org_smoke_pack \
             --json \
             --require-claim-pass \
+            --rules scripts/ci/ci_smoke_rules.json \
             --require-ci-binding \
             --expected-commit-sha "$GITHUB_SHA" \
             --trust-target publication \

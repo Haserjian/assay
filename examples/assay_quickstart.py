@@ -112,7 +112,7 @@ def run_mock_demo():
     print("  assay verify-pack ./proof_pack_*/")
     print()
     print("  # CI gate (fail if claims don't pass):")
-    print("  assay verify-pack ./proof_pack_*/ --require-claim-pass")
+    print("  assay verify-pack ./proof_pack_*/ --lock assay.lock --require-claim-pass")
 
 
 def run_live_demo():

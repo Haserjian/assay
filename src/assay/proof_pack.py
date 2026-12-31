@@ -34,6 +34,7 @@ from assay._receipts import build_v2_base_receipt, emit_v2_receipt
 from assay._receipts.canonicalize import prepare_receipt_for_hashing
 from assay._receipts.jcs import canonicalize as jcs_canonicalize
 from assay.claim_verifier import ClaimSetResult, ClaimSpec, verify_claims
+from assay.claim_verifier import claim_set_hash as compute_claim_set_hash
 from assay.integrity import (
     E_MANIFEST_TAMPER,
     E_SCHEMA_UNKNOWN,
@@ -521,8 +522,7 @@ class ProofPack:
 
         # When claims are provided, compute real claim_set_hash from specs
         if claims and not claim_set_hash:
-            specs = [c.to_dict() for c in claims]
-            self.claim_set_hash = _sha256_hex(jcs_canonicalize(specs))
+            self.claim_set_hash = compute_claim_set_hash(claims)
         else:
             self.claim_set_hash = claim_set_hash or _sha256_hex(claim_set_id.encode())
 

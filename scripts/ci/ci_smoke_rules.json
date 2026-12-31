@@ -1,0 +1,25 @@
+{
+  "card_id": "ci_smoke",
+  "name": "CI smoke pack",
+  "description": "What the ci-org trust gate requires of its own smoke pack.",
+  "claims": [
+    {
+      "claim_id": "has_model_calls",
+      "description": "At least one model_call receipt",
+      "check": "receipt_type_present",
+      "params": {
+        "receipt_type": "model_call"
+      },
+      "severity": "critical"
+    },
+    {
+      "claim_id": "guardian_enforced",
+      "description": "Guardian verdict was issued",
+      "check": "receipt_type_present",
+      "params": {
+        "receipt_type": "guardian_verdict"
+      },
+      "severity": "critical"
+    }
+  ]
+}

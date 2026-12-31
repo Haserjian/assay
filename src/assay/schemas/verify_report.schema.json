@@ -80,7 +80,7 @@
       "description": "Verdict channels that were not evaluated or not run in this verification event."
     },
     "overall_verdict": {
-      "enum": ["PASS", "HONEST_FAIL", "TAMPERED", "UNTRUSTED", "REPLAY_DIVERGED"]
+      "enum": ["PASS", "HONEST_FAIL", "INSUFFICIENT_EVIDENCE", "TAMPERED", "UNTRUSTED", "REPLAY_DIVERGED"]
     },
     "overall_reason": {
       "type": "string",

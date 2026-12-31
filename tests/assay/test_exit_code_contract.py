@@ -102,6 +102,15 @@ def _build_external_pack_with_unknown_type(
     return out, ks
 
 
+def _rules(tmp_path: Path, claims) -> str:
+    """Write the claims as a run card the recipient could have approved."""
+    path = tmp_path / "rules.json"
+    path.write_text(
+        json.dumps({"card_id": "x", "name": "x", "claims": [c.to_dict() for c in claims]})
+    )
+    return str(path)
+
+
 def _tamper_receipts(pack_dir: Path):
     """Modify a receipt value in receipt_pack.jsonl (preserves JSON validity)."""
     receipt_file = pack_dir / "receipt_pack.jsonl"
@@ -150,7 +159,7 @@ class TestExitCode0:
         pack_dir, ks = _build_pack(tmp_path, claims=claims)
         result = runner.invoke(
             assay_app,
-            ["verify-pack", str(pack_dir), "--require-claim-pass"],
+            ["verify-pack", str(pack_dir), "--require-claim-pass", "--rules", _rules(tmp_path, claims)],
         )
         assert result.exit_code == 0, (
             f"Expected 0, got {result.exit_code}\n{result.output}"
@@ -308,9 +317,17 @@ class TestTruthTable:
         pack_dir, ks = _build_pack(tmp_path, claims=claims)
         result = runner.invoke(
             assay_app,
-            ["verify-pack", str(pack_dir), "--require-claim-pass"],
+            ["verify-pack", str(pack_dir), "--require-claim-pass", "--rules", _rules(tmp_path, claims)],
         )
         assert result.exit_code == 0
+
+    def test_integrity_pass_claims_only_attested(self, tmp_path):
+        """PASS/PASS on the signer's word: strict gate -> 1, attested gate -> 0"""
+        claims = [ClaimSpec("any", "any receipt", "receipt_count_ge", {"min_count": 1})]
+        pack_dir, ks = _build_pack(tmp_path, claims=claims)
+        for flag, expected in [("--require-claim-pass", 1), ("--require-attested-pass", 0)]:
+            result = runner.invoke(assay_app, ["verify-pack", str(pack_dir), flag])
+            assert result.exit_code == expected, flag
 
     def test_integrity_pass_claims_fail(self, tmp_path):
         """PASS/FAIL + --require-claim-pass -> 1"""
