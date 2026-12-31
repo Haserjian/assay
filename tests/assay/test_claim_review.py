@@ -47,7 +47,12 @@ def _claim(executed="absent"):
 
 
 @pytest.fixture
-def keystore(tmp_path):
+def keystore(tmp_path, monkeypatch):
+    # Reviewer and producer have separate identities even on a fresh runner.
+    monkeypatch.setenv("HOME", str(tmp_path / "reviewer-home"))
+    reviewer = AssayKeyStore()
+    reviewer.generate_key("reviewer")
+    reviewer.set_active_signer("reviewer")
     return AssayKeyStore(tmp_path / "keys")
 
 
@@ -158,6 +163,16 @@ class TestRecipientRules:
         bad.write_text(content)
         code, out = _verify(pack, "--rules", bad)
         assert (code, out["error"]) == (3, "rules_invalid")
+
+
+def test_accept_needs_a_reviewer_identity(tmp_path, keystore, monkeypatch):
+    pack = _build(tmp_path / "p", keystore, [_receipt(balance=150)], [_claim()])
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    result = runner.invoke(assay_app, ["accept", str(pack), "--json"])
+    assert result.exit_code == 2, result.output
+    assert json.loads(result.output)["error"] == "missing_reviewer_key"
+    assert not (pack / "ACCEPTANCE_RECEIPT.json").exists()
+    assert not AssayKeyStore().list_signers()
 
 
 class TestLock:

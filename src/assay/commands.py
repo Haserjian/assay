@@ -4630,6 +4630,16 @@ def accept_cmd(
             if unresolved:
                 lock_errors = [f"approved rules could not be evaluated: {unresolved}"]
 
+    # Acceptance needs an existing reviewer identity, even for a negative receipt.
+    if not ks.has_key(ks.get_active_signer()):
+        if output_json:
+            _output_json(
+                {"command": "accept", "status": "error", "error": "missing_reviewer_key"},
+                exit_code=2,
+            )
+        console.print("[red]No local reviewer signing key.[/] Configure one before acceptance.")
+        raise typer.Exit(2)
+
     # Generate receipt
     receipt_path = Path(output) if output else (pack_path / "ACCEPTANCE_RECEIPT.json")
     receipt = generate_acceptance_receipt(

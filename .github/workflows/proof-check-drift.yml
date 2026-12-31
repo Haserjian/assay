@@ -102,7 +102,7 @@ jobs:
           set -e
 
           if [ "$BP_RC" -ne 0 ]; then
-            if echo "$BP_OUT" | grep -qiE "Resource not accessible by integration|Branch not protected"; then
+            if grep -qiE "Resource not accessible by integration|Branch not protected" <<< "$BP_OUT"; then
               echo "::notice::Branch protection check skipped (${BP_OUT})"
               echo "- Branch protection: \`SKIPPED\` (not configured or insufficient permissions)" >> "$GITHUB_STEP_SUMMARY"
               exit 0

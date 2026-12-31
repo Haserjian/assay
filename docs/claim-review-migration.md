@@ -34,6 +34,11 @@ discover an omitted upstream event without a separate expectation or witness.
 The receipt_completeness card checks for receipt and model-call presence.
 An empty evidence set cannot satisfy a claim review.
 
+Acceptance requires a local reviewer signing identity. Check `assay key list`
+before using `accept`. In a fresh disposable test environment you can run
+`assay key generate reviewer`. Use the designated reviewer key for production.
+A missing key returns exit 2 and no new receipt.
+
 ## Migrate deliberately
 
 1. Pin the existing CLI and Action revision in the current workflow. Older
